@@ -9,7 +9,8 @@
       "stop_dist_usd": 13.8056706373618,
       "position_oz": 2.0,
       "position_lots": 0.02,
-      "is_add": false
+      "is_add": false,
+      "breakeven_stop_price": 3672.300048828125
     },
     {
       "direction": "LONG",
@@ -19,11 +20,12 @@
       "stop_dist_usd": 29.713399514588673,
       "position_oz": 1.0,
       "position_lots": 0.01,
-      "is_add": true
+      "is_add": true,
+      "breakeven_stop_price": 3689.89990234375
     }
   ],
   "setup_direction": 0,
-  "last_processed_bar": "2026-12-01 08:00:00-05:00",
+  "last_processed_bar": "2026-12-01 09:00:00-05:00",
   "trade_count": 24,
   "total_withdrawn": 0.0,
   "initialized": true,
