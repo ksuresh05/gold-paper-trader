@@ -10,10 +10,20 @@
       "position_oz": 1.0,
       "position_lots": 0.01,
       "is_add": false
+    },
+    {
+      "direction": "SHORT",
+      "entry_time": "2026-12-01 16:00:00-05:00",
+      "entry_price": 3632.0,
+      "stop_price": 3658.0693508574623,
+      "stop_dist_usd": 26.06935085746227,
+      "position_oz": 1.0,
+      "position_lots": 0.01,
+      "is_add": true
     }
   ],
   "setup_direction": 0,
-  "last_processed_bar": "2026-12-01 15:00:00-05:00",
+  "last_processed_bar": "2026-12-01 16:00:00-05:00",
   "trade_count": 26,
   "total_withdrawn": 0.0,
   "initialized": true,
@@ -26,8 +36,8 @@
     },
     "SHORT": {
       "orig_gap": 1.3095788432578956,
-      "last_add_ts": "2026-12-01 10:00:00-05:00",
-      "adds": 0,
+      "last_add_ts": "2026-12-01 16:00:00-05:00",
+      "adds": 1,
       "fresh_entry_oz": 1.0
     }
   }
