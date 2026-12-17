@@ -1,28 +1,17 @@
 {
-  "account_balance": 1621.8649677246121,
-  "open_positions": [
-    {
-      "direction": "LONG",
-      "entry_time": "2026-12-16 20:00:00-05:00",
-      "entry_price": 3691.39990234375,
-      "stop_price": 3719.7104110840487,
-      "stop_dist_usd": 28.3105087402987,
-      "position_oz": 1.0,
-      "position_lots": 0.01,
-      "is_add": false
-    }
-  ],
+  "account_balance": 1649.1754764649108,
+  "open_positions": [],
   "setup_direction": 0,
-  "last_processed_bar": "2026-12-16 20:00:00-05:00",
-  "trade_count": 33,
+  "last_processed_bar": "2026-12-16 21:00:00-05:00",
+  "trade_count": 34,
   "total_withdrawn": 0.0,
   "initialized": true,
   "pyramid": {
     "LONG": {
-      "orig_gap": 0.99224037237218,
-      "last_add_ts": "2026-12-16 20:00:00-05:00",
+      "orig_gap": null,
+      "last_add_ts": null,
       "adds": 0,
-      "fresh_entry_oz": 1.0
+      "fresh_entry_oz": null
     },
     "SHORT": {
       "orig_gap": null,
