@@ -513,24 +513,38 @@ def process_new_bars(df, state):
             # trades can only ever win. Live log 2026-12-22: 12 of 35 trades,
             # all winners, exit == stop to the cent, $227 of $708 gross wins.
             #
-            # The breakeven leg had the matching flaw: it fired on an intrabar
-            # WICK touching the level and filled AT the level. Per the MCX
-            # rule, breakeven must be confirmed by the CLOSE, not a wick.
+            # SCOPE OF THAT RULE -- it applies to levels the market never
+            # traded. It does NOT apply to the breakeven stop, which rests at
+            # this position's own ENTRY price: a price the market demonstrably
+            # traded, by construction. Filling there is realistic, and a
+            # resting stop does not wait for the Close.
+            #
+            # An earlier revision applied the Close rule to the breakeven leg
+            # as well AND inverted its direction (`real_price >= breakeven_stop`
+            # for a LONG), which fires when the trade is back in PROFIT. That
+            # turned the breakeven-hold from a scratch mechanism into a
+            # take-the-first-profitable-close mechanism: on synthetic bars all
+            # 75 breakeven exits filled in the trade's favour, median +$1.20,
+            # 46 of them booked as wins. Reverted to the correct direction.
             # ---------------------------------------------------------------
             real_price = float(row["Close"])        # what the market actually is
 
             breakeven_stop = pos.get("breakeven_stop_price")
-            # Confirmed by the CLOSE being at breakeven-or-better, not a wick.
+            # Fires when price comes BACK to entry, which is what a stop does.
             hit_breakeven = breakeven_stop is not None and (
-                (d == 1 and real_price >= breakeven_stop) or
-                (d == -1 and real_price <= breakeven_stop)
+                (d == 1 and float(row["Low"]) <= breakeven_stop) or
+                (d == -1 and float(row["High"]) >= breakeven_stop)
             )
 
             exit_price = None
             exit_reason = None
 
             if hit_breakeven:
-                exit_price = real_price             # fill at the market, not the line
+                # Fill at the resting level, but no better than the bar's open,
+                # so a bar that gaps straight through entry is not credited with
+                # a fill it could not have had.
+                _open = float(row["Open"])
+                exit_price = min(breakeven_stop, _open) if d == 1 else max(breakeven_stop, _open)
                 exit_reason = "BREAKEVEN_STOP"
             else:
                 # EMA150 stop hit, or opposite-cross. Re-evaluated every bar
