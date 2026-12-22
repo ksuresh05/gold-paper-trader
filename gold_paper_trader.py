@@ -384,6 +384,17 @@ def _try_pyramid_adds(row, ts, state, events):
         # sizing viability
         entry_price = row["Close"]
         initial_stop = row["EMA_STOP"]
+        # The stop must sit on the PROTECTIVE side of entry. The trend filter above
+        # only tests EMA_SLOW, so EMA150 can be above price on a LONG (below on a
+        # SHORT) -- the "stop" is then already breached at entry, which is not a
+        # coherent trade. abs() on the next line would hide it entirely.
+        # See claude/xauusd-verdict-2026-12-22.md.
+        if (d == 1 and initial_stop >= entry_price) or (d == -1 and initial_stop <= entry_price):
+            events.append({"type": "SIGNAL_SKIPPED", "reason": "stop_wrong_side_of_entry",
+                           "entry_time": str(ts), "direction": direction,
+                           "entry_price": round(entry_price, 2),
+                           "stop_price": round(initial_stop, 2)})
+            continue
         stop_dist = abs(entry_price - initial_stop)
         if stop_dist < MIN_STOP_DIST_USD:
             continue
@@ -610,7 +621,17 @@ def process_new_bars(df, state):
                     initial_stop = row["EMA_STOP"]
                     stop_dist = abs(entry_price - initial_stop)
 
-                    if stop_dist < MIN_STOP_DIST_USD:
+                    # Stop must be on the protective side of entry -- see the matching
+                    # guard in _try_pyramid_adds() for why abs() alone is not enough.
+                    if (trade_dir == 1 and initial_stop >= entry_price) or \
+                       (trade_dir == -1 and initial_stop <= entry_price):
+                        events.append({"type": "SIGNAL_SKIPPED", "reason": "stop_wrong_side_of_entry",
+                                        "entry_time": str(ts),
+                                        "direction": "LONG" if trade_dir == 1 else "SHORT",
+                                        "entry_price": round(entry_price, 2),
+                                        "stop_price": round(initial_stop, 2)})
+                        state["setup_direction"] = 0
+                    elif stop_dist < MIN_STOP_DIST_USD:
                         events.append({"type": "SIGNAL_SKIPPED", "reason": "stop_too_tight",
                                         "entry_time": str(ts), "stop_dist_usd": round(stop_dist, 4)})
                         state["setup_direction"] = 0
