@@ -41,6 +41,8 @@ Run manually to test:
     python3 gold_paper_trader.py
 """
 
+import sys
+import subprocess
 import pandas as pd
 import numpy as np
 import yfinance as yf
@@ -70,6 +72,11 @@ SESSION_START_HOUR_GMT = 8    # London open, approx
 SESSION_END_HOUR_GMT = 21     # NY afternoon, approx -- covers London+NY overlap and NY session
 
 GIT_COMMIT_EACH_CHECK = True  # main_continuous() commits+pushes state/html after every check
+
+# Pull from origin before each cycle and re-exec if the code changed, so a push
+# to GitHub reaches the VM without anyone logging in. Mirrors step 0 of
+# run_paper_trading.sh in the sensex_nifty_options repo.
+GIT_SELF_SYNC = True
                                 # when True, so a GitHub repo can serve as a viewable-without-SSH
                                 # source of truth for a host running the continuous loop directly
                                 # (e.g. a systemd service on a VM). Set False to disable (e.g. if
@@ -475,37 +482,62 @@ def process_new_bars(df, state):
             # ITS entry price. Checked first, using the same conservative
             # same-bar logic (adverse wick checked before anything else
             # this bar).
+            # ---------------------------------------------------------------
+            # REAL-PRICE EXIT RULE (ported from mcx_goldpetal_trader.py)
+            #
+            # Every exit decision AND every exit fill uses the bar's actual
+            # Close -- never the trigger LEVEL (EMA150 stop or breakeven line).
+            #
+            # This is the same defect that was found and fixed on MCX Gold
+            # Petal, where pricing exits at the EMA150 level "produced
+            # fictional profits in 96% of STOP exits" and the honest win rate
+            # fell from 64.7% to 37.3%. XAUUSD never received that fix.
+            #
+            # How it went wrong here: the entry trend filter only tests
+            # EMA_SLOW (EMA15), so a LONG can open while EMA150 sits ABOVE
+            # price. Then Low <= stop_price is true on the very next bar, and
+            # because the old code used the LEVEL as both the profitability
+            # test and the fill, stop > entry made it "profitable" by
+            # construction and it exited at a price that never traded. Such
+            # trades can only ever win. Live log 2026-12-22: 12 of 35 trades,
+            # all winners, exit == stop to the cent, $227 of $708 gross wins.
+            #
+            # The breakeven leg had the matching flaw: it fired on an intrabar
+            # WICK touching the level and filled AT the level. Per the MCX
+            # rule, breakeven must be confirmed by the CLOSE, not a wick.
+            # ---------------------------------------------------------------
+            real_price = float(row["Close"])        # what the market actually is
+
             breakeven_stop = pos.get("breakeven_stop_price")
+            # Confirmed by the CLOSE being at breakeven-or-better, not a wick.
             hit_breakeven = breakeven_stop is not None and (
-                (d == 1 and row["Low"] <= breakeven_stop) or
-                (d == -1 and row["High"] >= breakeven_stop)
+                (d == 1 and real_price >= breakeven_stop) or
+                (d == -1 and real_price <= breakeven_stop)
             )
 
             exit_price = None
             exit_reason = None
 
             if hit_breakeven:
-                exit_price = breakeven_stop
+                exit_price = real_price             # fill at the market, not the line
                 exit_reason = "BREAKEVEN_STOP"
             else:
-                # ORIGINAL exit triggers, UNCHANGED: EMA150 stop_price hit,
-                # OR opposite-cross. Re-evaluated on every bar for every
-                # still-open position independently.
+                # EMA150 stop hit, or opposite-cross. Re-evaluated every bar
+                # for every still-open position independently.
                 stop_price = pos["stop_price"]
                 hit_stop = (d == 1 and row["Low"] <= stop_price) or \
                            (d == -1 and row["High"] >= stop_price)
                 opposite_cross = row["CROSS"] == (-d)
 
                 if hit_stop or opposite_cross:
-                    triggered_price = stop_price if hit_stop else row["Close"]
-                    is_profitable = (triggered_price - pos["entry_price"]) * d > 0
+                    # Judge profitability on the REAL price, not the level.
+                    is_profitable = (real_price - pos["entry_price"]) * d > 0
                     if is_profitable:
-                        exit_price = triggered_price
+                        exit_price = real_price     # fill at the market
                         exit_reason = "STOP" if hit_stop else "OPPOSITE_CROSS"
                     else:
-                        # NOT profitable at the moment this trigger fired --
-                        # do NOT exit. Arm/re-arm the breakeven stop at
-                        # THIS position's entry price instead.
+                        # NOT profitable at the real price -- do NOT exit.
+                        # Arm/re-arm the breakeven stop at this position's entry.
                         pos["breakeven_stop_price"] = pos["entry_price"]
 
             if exit_price is not None:
@@ -984,6 +1016,10 @@ def main_continuous():
                             (SESSION_START_HOUR_GMT <= current_hour < SESSION_END_HOUR_GMT)
 
         if in_active_window:
+            # Step 0: pull new code before doing anything. If the code changed
+            # this re-execs and never returns, so the cycle below always runs
+            # the newest version.
+            _git_sync_and_maybe_restart()
             try:
                 run_once()
             except Exception as e:
@@ -1099,6 +1135,74 @@ def main_bounded_loop(loop_minutes, check_interval_minutes, git_commit_each_chec
         time.sleep(sleep_secs)
 
     print(f"\nBounded loop complete after {check_num} check(s). Exiting.")
+
+
+def _git_sync_and_maybe_restart():
+    """Pull new code from origin and re-exec this process if it changed.
+
+    Ported from step 0 of run_paper_trading.sh in the sensex_nifty_options
+    repo, which is why NIFTY/SENSEX need no manual deploy and this script did.
+
+    Two problems this solves, both of which bit us:
+
+    1. NO PULL. _git_commit_and_push() only ever pushes. Once a commit lands on
+       origin that the VM does not have, the branches diverge and the VM's next
+       push is REJECTED -- state/ and html/ then silently stop updating, with
+       only a WARNING line in service.log. (Hit on 2026-10-21, fixed by hand.)
+
+    2. A PULL ALONE IS NOT ENOUGH. main_continuous() is a long-lived process;
+       Python compiled this module to bytecode when systemd started it. Editing
+       the file on disk does nothing to the running interpreter. So after a pull
+       that actually changes code we re-exec ourselves via os.execv, which
+       restarts the interpreter in place with the new source. That works
+       regardless of the unit's Restart= policy.
+
+    Order matters: commit local leftovers FIRST, otherwise the rebase refuses to
+    run on a dirty tree and the sync fails every cycle.
+    """
+    if not GIT_SELF_SYNC:
+        return
+    try:
+        # 1. commit any leftover state/html so the tree is clean for the rebase
+        subprocess.run(["git", "add", "state/", "html/"], check=False, capture_output=True)
+        dirty = subprocess.run(["git", "diff", "--staged", "--quiet"], capture_output=True)
+        if dirty.returncode != 0:
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            subprocess.run(["git", "commit", "-m", f"Pre-sync state commit: {ts}"],
+                           check=False, capture_output=True)
+
+        head_before = subprocess.run(["git", "rev-parse", "HEAD"],
+                                     capture_output=True, text=True).stdout.strip()
+
+        fetch = subprocess.run(["git", "fetch", "origin"], capture_output=True, text=True)
+        if fetch.returncode != 0:
+            print(f"[ALERT] git fetch failed -- VM may be running stale code: {fetch.stderr.strip()}")
+            return
+
+        rebase = subprocess.run(["git", "rebase", "origin/main"], capture_output=True, text=True)
+        if rebase.returncode != 0:
+            # Leave the tree in a known state rather than half-rebased.
+            subprocess.run(["git", "rebase", "--abort"], check=False, capture_output=True)
+            print(f"[ALERT] git rebase onto origin/main FAILED -- running stale code. "
+                  f"Manual fix needed: {rebase.stderr.strip()}")
+            return
+
+        head_after = subprocess.run(["git", "rev-parse", "HEAD"],
+                                    capture_output=True, text=True).stdout.strip()
+
+        if head_before != head_after:
+            print(f"Code updated: {head_before[:7]} -> {head_after[:7]}. "
+                  f"Re-executing to load the new version...")
+            sys.stdout.flush()
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+            # os.execv does not return.
+        else:
+            print(f"Code in sync at {head_after[:7]}.")
+
+    except FileNotFoundError:
+        print("WARNING: git not found on PATH -- skipping self-sync (non-fatal).")
+    except Exception as e:
+        print(f"[ALERT] self-sync raised (non-fatal, continuing on current code): {e}")
 
 
 def _git_commit_and_push():
