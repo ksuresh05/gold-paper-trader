@@ -319,6 +319,18 @@ def round_to_lot_step(oz):
     return lots_rounded * PEPPERSTONE_LOT_SIZE_OZ
 
 
+def stop_level_for(row, d):
+    """Initial stop level for a NEW position. d is +1 for LONG, -1 for SHORT.
+
+    Isolated into one function purely so alternative stop references (ATR,
+    swing) can be backtested by substituting this, instead of duplicating
+    process_new_bars() -- a hand-copied strategy is how the level-priced exit
+    bug survived for months. Default behaviour is unchanged: the EMA150 level,
+    the same single direction-agnostic value used since this script was written.
+    """
+    return float(row["EMA_STOP"])
+
+
 def compute_position_size(account_balance, stop_dist_usd, gold_price):
     sizing_equity = min(account_balance, SIZING_EQUITY_CAP)
     risk_dollars = sizing_equity * (RISK_PCT / 100)
@@ -383,7 +395,7 @@ def _try_pyramid_adds(row, ts, state, events):
             continue
         # sizing viability
         entry_price = row["Close"]
-        initial_stop = row["EMA_STOP"]
+        initial_stop = stop_level_for(row, d)
         # The stop must sit on the PROTECTIVE side of entry. The trend filter above
         # only tests EMA_SLOW, so EMA150 can be above price on a LONG (below on a
         # SHORT) -- the "stop" is then already breached at entry, which is not a
@@ -632,7 +644,7 @@ def process_new_bars(df, state):
                 else:
                     entry_price = row["Close"]
                     trade_dir = state["setup_direction"]
-                    initial_stop = row["EMA_STOP"]
+                    initial_stop = stop_level_for(row, trade_dir)
                     stop_dist = abs(entry_price - initial_stop)
 
                     # Stop must be on the protective side of entry -- see the matching
