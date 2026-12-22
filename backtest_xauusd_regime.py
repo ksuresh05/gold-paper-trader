@@ -184,7 +184,10 @@ def trades_frame(events, regime, sim_start=None):
     signals the live system would have generated, and the regime lookback is not
     yet defined that early. They are excluded.
     """
-    entries = {str(e["entry_time"]): e for e in events if e["type"] == "ENTRY"}
+    # Pyramid tranches are emitted as type "ADD", not "ENTRY" -- indexing only
+    # ENTRY left add-trades with no entry_price and reported "Adds: 0" while the
+    # trade count plainly showed adds had happened.
+    entries = {str(e["entry_time"]): e for e in events if e["type"] in ("ENTRY", "ADD")}
     rows = []
     for e in events:
         if e["type"] != "EXIT":
