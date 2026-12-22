@@ -132,6 +132,14 @@ MIN_STOP_DIST_USD = 0.50
 # activated are NOT touched by pyramid logic (their direction's pyramid
 # metadata stays uninitialized until they close and a brand-new fresh
 # entry fires). This keeps the first upgrade run safe.
+# Breakeven-hold: when a stop/cross trigger fires at a loss, do NOT exit -- park the
+# position with a stop at entry. This was the strategy's stated edge ("converts losers
+# to scratches"). Honest pricing shows it does not work: across 2,784 backtested trades
+# on 5 stop references, all 1,871 breakeven exits were losses, 0 winners, because the
+# line is armed AFTER price has already passed entry. Set False to exit at the real
+# price instead of parking. See claude/xauusd-backtest-verdict-2026-12-22.md.
+BREAKEVEN_HOLD_ENABLED = True
+
 PYRAMID_ENABLED = True
 PYRAMID_GAP_MULTIPLE = 1.5
 PYRAMID_MAX_ADDS = 2
@@ -569,7 +577,7 @@ def process_new_bars(df, state):
                 if hit_stop or opposite_cross:
                     # Judge profitability on the REAL price, not the level.
                     is_profitable = (real_price - pos["entry_price"]) * d > 0
-                    if is_profitable:
+                    if is_profitable or not BREAKEVEN_HOLD_ENABLED:
                         exit_price = real_price     # fill at the market
                         exit_reason = "STOP" if hit_stop else "OPPOSITE_CROSS"
                     else:

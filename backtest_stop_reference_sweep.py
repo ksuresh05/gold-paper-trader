@@ -65,6 +65,17 @@ VARIANTS = [
     ("ATR x3.0",                        "atr",     3.0),
     ("Swing high/low (20 bars)",        "swing",   0.0),
 ]
+def build_variants(multipliers=None):
+    """Variant list. With --atr-multipliers, sweep the ATR neighbourhood instead,
+    to tell a PLATEAU (robust, real) from a SPIKE (one lucky multiplier).
+    A genuine edge is insensitive to a small change in the multiplier."""
+    if not multipliers:
+        return list(VARIANTS)
+    out = [("EMA150 (baseline, as deployed)", "ema150", 0.0)]
+    out += [(f"ATR x{m:g}", "atr", float(m)) for m in multipliers]
+    return out
+
+
 N_HYPOTHESES = len([v for v in VARIANTS if v[1] != "ema150"])   # baseline is not a hypothesis
 
 # ---- THE PASS RULE. Written before running. All five must hold. ----------
@@ -80,6 +91,23 @@ RULE_TEXT = [
     f"5. Positive net in the out-of-sample window (final {OOS_FRACTION*100:.0f}% of the span), "
     "which is not used to choose anything.",
 ]
+
+
+def set_hypothesis_count(n):
+    """Re-derive the Bonferroni threshold and rule text for n hypotheses."""
+    global N_HYPOTHESES, ALPHA_CORRECTED, RULE_TEXT
+    N_HYPOTHESES = max(n, 1)
+    ALPHA_CORRECTED = ALPHA / N_HYPOTHESES
+    RULE_TEXT = [
+        "1. Net P&L over the full period is positive.",
+        "2. Positive net in at least 2 of the 3 regimes (RISING / FALLING / RANGE).",
+        f"3. Bootstrap P(net <= 0) < {ALPHA_CORRECTED*100:.2f}% "
+        f"(Bonferroni: {ALPHA*100:.0f}% / {N_HYPOTHESES} hypotheses).",
+        "4. Largest single winner is under 25% of gross wins (not one lucky trade).",
+        f"5. Positive net out-of-sample (final {OOS_FRACTION*100:.0f}% of the span), AND "
+        f"at least half the directly adjacent multipliers also positive out-of-sample "
+        f"(a plateau, not a spike).",
+    ]
 
 
 def stop_fn_for(kind, param):
@@ -119,11 +147,12 @@ def classify_regimes(df):
 
 
 def run_one_variant(args):
-    label, kind, param, interval_hours, cache = args
+    label, kind, param, interval_hours, cache, breakeven = args
 
     import importlib
     gpt = importlib.import_module("gold_paper_trader")
     gpt.stop_level_for = stop_fn_for(kind, param)      # the only thing that changes
+    gpt.BREAKEVEN_HOLD_ENABLED = breakeven
 
     df = pd.read_pickle(cache)
     sim_start = df.index.min() + pd.Timedelta(days=gpt.ROLLING_WINDOW_DAYS)
@@ -247,7 +276,8 @@ def money(v):
     return f'<span class="{"pos" if v>0 else ("neg" if v<0 else "")}">{"+" if v>0 else ""}${v:,.2f}</span>'
 
 
-def build_report(results, verdicts, df, interval_hours, oos_start):
+def build_report(results, verdicts, df, interval_hours, oos_start, breakeven=True):
+    BE_NOTE = "" if breakeven else " &middot; <b>breakeven-hold DISABLED</b>"
     rows = ""
     for label, _ in VARIANTS_LABELS(results):
         v = verdicts[label]
@@ -288,7 +318,7 @@ def build_report(results, verdicts, df, interval_hours, oos_start):
 <h1>XAUUSD &mdash; stop-reference sweep</h1>
 <p class="sub">{len(df):,} hourly bars, {df.index.min():%Y-%m-%d} to {df.index.max():%Y-%m-%d}
 &middot; simulated every {interval_hours}h &middot; entry signal unchanged, only the stop
-reference varies &middot; out-of-sample from {oos_start:%Y-%m-%d}</p>
+reference varies &middot; out-of-sample from {oos_start:%Y-%m-%d}{BE_NOTE}</p>
 
 <div class="rule"><b>Pass rule, fixed before these results were produced</b>
 <ol>{''.join(f'<li>{r.split(". ",1)[1]}</li>' for r in RULE_TEXT)}</ol>
@@ -317,14 +347,25 @@ variant.</div>
 
 
 def VARIANTS_LABELS(results):
-    return [(lab, None) for lab, _, _ in VARIANTS if lab in results]
+    return [(lab, None) for lab in results]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--interval-hours", type=int, default=1)
     ap.add_argument("--no-parallel", action="store_true")
+    ap.add_argument("--no-breakeven", action="store_true",
+                    help="disable the breakeven-hold: exit at the real price when the stop or "
+                         "cross fires, instead of parking at entry. All 1,871 breakeven exits "
+                         "in the first sweep were losses, 0 winners.")
+    ap.add_argument("--atr-multipliers", type=str, default="",
+                    help="comma-separated, e.g. 2.0,2.5,3.0,3.5,4.0,4.5 -- sweeps the ATR "
+                         "neighbourhood to test plateau vs spike")
     a = ap.parse_args()
+
+    mults = [float(x) for x in a.atr_multipliers.split(",") if x.strip()] if a.atr_multipliers else None
+    variants = build_variants(mults)
+    set_hypothesis_count(len([v for v in variants if v[1] != "ema150"]))
 
     # same stale-file guard as the regime script
     with open("gold_paper_trader.py", "r", encoding="utf-8", errors="replace") as fh:
@@ -356,9 +397,12 @@ def main():
     for r in RULE_TEXT:
         print(f"  {r}")
     print()
-    print(f"Running {len(VARIANTS)} stop references. This takes several minutes.")
+    if a.no_breakeven:
+        print("BREAKEVEN-HOLD DISABLED for this run.")
+    print(f"Running {len(variants)} stop references. This takes several minutes.")
 
-    jobs = [(lab, kind, param, a.interval_hours, cache) for lab, kind, param in VARIANTS]
+    jobs = [(lab, kind, param, a.interval_hours, cache, not a.no_breakeven)
+            for lab, kind, param in variants]
     if a.no_parallel:
         raw = [run_one_variant(j) for j in jobs]
     else:
@@ -388,7 +432,8 @@ def main():
         pd.concat(frames, ignore_index=True).to_csv(OUT_CSV, index=False, encoding="utf-8")
 
     with open(OUT_HTML, "w", encoding="utf-8") as fh:
-        fh.write(build_report(results, verdicts, df, a.interval_hours, oos_start))
+        fh.write(build_report(results, verdicts, df, a.interval_hours, oos_start,
+                              not a.no_breakeven))
     try:
         os.remove(cache)
     except OSError:
@@ -396,7 +441,7 @@ def main():
 
     print()
     print("=" * 72)
-    for label, _, _ in VARIANTS:
+    for label, _, _ in variants:
         v = verdicts[label]
         print(f"{'PASS' if v['passed'] else 'FAIL'}  {label:<34} "
               f"{v['n']:>4} trades  net ${v['net']:>10,.2f}  OOS ${v.get('oos_net',0):>9,.2f}")
