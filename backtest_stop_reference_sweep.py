@@ -222,7 +222,7 @@ def bootstrap_p_loss(pnl, seed=42):
     return float((tot <= 0).mean())
 
 
-def verdict(tr, label=None, oos_by_label=None, order=None):
+def verdict(tr, label=None, oos_by_label=None, order=None, mult=None, mult_by_label=None):
     """Apply the five pre-registered criteria. No judgement, no exceptions.
 
     oos_by_label/order carry the neighbouring variants' out-of-sample nets so
@@ -252,15 +252,27 @@ def verdict(tr, label=None, oos_by_label=None, order=None):
         ("out-of-sample net > 0",         oos_net > 0,                f"${oos_net:,.2f} ({len(oos)} trades)"),
     ]
 
-    # criterion 5b: a plateau, not a spike. Neighbours with ZERO out-of-sample
-    # trades are counted as not-positive -- an untested neighbour is not support.
-    if order and label in order and oos_by_label:
-        i = order.index(label)
-        nb = [order[j] for j in (i - 1, i + 1) if 0 <= j < len(order)]
-        nb = [n for n in nb if n in oos_by_label]
+    # criterion 5b: a plateau, not a spike.
+    #
+    # Neighbours are the nearest ATR multipliers BY VALUE. An earlier revision
+    # used position in the variant list, which made Swing-high/low an "adjacent
+    # multiplier" of ATR x3.0 and ATR x1.5 a neighbour of the EMA150 baseline.
+    # ATR x3.0 met all five real criteria and was failed by that alone.
+    #
+    # The check applies only to ATR variants -- EMA150 and Swing are not points
+    # on a multiplier continuum, so there is no plateau to test and the
+    # criterion is simply not applicable to them. Neighbours with ZERO
+    # out-of-sample trades count as not-positive: an untested neighbour is not
+    # support.
+    if mult is not None and mult_by_label:
+        others = sorted(((m, lab) for lab, m in mult_by_label.items()
+                         if m is not None and lab != label), key=lambda x: x[0])
+        below = [lab for m, lab in others if m < mult]
+        above = [lab for m, lab in others if m > mult]
+        nb = ([below[-1]] if below else []) + ([above[0]] if above else [])
         if nb:
-            pos = sum(1 for n in nb if oos_by_label[n] > 0)
-            checks.append((f"adjacent multipliers positive OOS (>= half of {len(nb)})",
+            pos = sum(1 for n in nb if oos_by_label.get(n, 0.0) > 0)
+            checks.append((f"adjacent ATR multipliers positive OOS (>= half of {len(nb)})",
                            pos * 2 >= len(nb), f"{pos} of {len(nb)}"))
     return dict(passed=all(c[1] for c in checks), checks=checks, net=net, n=len(tr),
                 p_loss=p_loss, oos_net=oos_net, regs=regs)
@@ -449,13 +461,15 @@ def main():
         results[label] = dict(trades=tr, state=state, skipped=sk)
 
     order = [lab for lab, _, _ in variants]
+    mult_by_label = {lab: (param if kind == "atr" else None) for lab, kind, param in variants}
     oos_by_label = {}
     for lab, res in results.items():
         t = res["trades"]
         o = t[t["sample"] == "OOS"] if len(t) else t
         oos_by_label[lab] = float(o["net_pnl_usd"].sum()) if len(o) else 0.0
     for lab, res in results.items():
-        verdicts[lab] = verdict(res["trades"], lab, oos_by_label, order)
+        verdicts[lab] = verdict(res["trades"], lab, oos_by_label, order,
+                                mult_by_label.get(lab), mult_by_label)
 
     frames = []
     for label, res in results.items():
