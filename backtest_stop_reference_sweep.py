@@ -147,12 +147,14 @@ def classify_regimes(df):
 
 
 def run_one_variant(args):
-    label, kind, param, interval_hours, cache, breakeven = args
+    label, kind, param, interval_hours, cache, breakeven, capital = args
 
     import importlib
     gpt = importlib.import_module("gold_paper_trader")
     gpt.stop_level_for = stop_fn_for(kind, param)      # the only thing that changes
     gpt.BREAKEVEN_HOLD_ENABLED = breakeven
+    if capital:
+        gpt.STARTING_CAPITAL = float(capital)
 
     df = pd.read_pickle(cache)
     sim_start = df.index.min() + pd.Timedelta(days=gpt.ROLLING_WINDOW_DAYS)
@@ -220,8 +222,14 @@ def bootstrap_p_loss(pnl, seed=42):
     return float((tot <= 0).mean())
 
 
-def verdict(tr):
-    """Apply the five pre-registered criteria. No judgement, no exceptions."""
+def verdict(tr, label=None, oos_by_label=None, order=None):
+    """Apply the five pre-registered criteria. No judgement, no exceptions.
+
+    oos_by_label/order carry the neighbouring variants' out-of-sample nets so
+    criterion 5 can test for a PLATEAU rather than a spike. An earlier revision
+    printed that requirement in RULE_TEXT without implementing it here, which
+    overstated what was being checked; it is now applied.
+    """
     if tr.empty:
         return dict(passed=False, checks=[("no trades", False, "-")], net=0.0, n=0)
 
@@ -243,6 +251,17 @@ def verdict(tr):
         ("top winner < 25% of gross wins", top_share < 0.25,          f"{top_share*100:.1f}%"),
         ("out-of-sample net > 0",         oos_net > 0,                f"${oos_net:,.2f} ({len(oos)} trades)"),
     ]
+
+    # criterion 5b: a plateau, not a spike. Neighbours with ZERO out-of-sample
+    # trades are counted as not-positive -- an untested neighbour is not support.
+    if order and label in order and oos_by_label:
+        i = order.index(label)
+        nb = [order[j] for j in (i - 1, i + 1) if 0 <= j < len(order)]
+        nb = [n for n in nb if n in oos_by_label]
+        if nb:
+            pos = sum(1 for n in nb if oos_by_label[n] > 0)
+            checks.append((f"adjacent multipliers positive OOS (>= half of {len(nb)})",
+                           pos * 2 >= len(nb), f"{pos} of {len(nb)}"))
     return dict(passed=all(c[1] for c in checks), checks=checks, net=net, n=len(tr),
                 p_loss=p_loss, oos_net=oos_net, regs=regs)
 
@@ -354,6 +373,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--interval-hours", type=int, default=1)
     ap.add_argument("--no-parallel", action="store_true")
+    ap.add_argument("--starting-capital", type=float, default=0.0,
+                    help="override STARTING_CAPITAL. At $1,000 the 1 oz minimum lot means a "
+                         "3xATR stop only funds when ATR <= ~$6.67, so the variant is also an "
+                         "accidental low-volatility filter. A larger balance dissolves that "
+                         "filter; if the edge is the filter, it should weaken.")
     ap.add_argument("--no-breakeven", action="store_true",
                     help="disable the breakeven-hold: exit at the real price when the stop or "
                          "cross fires, instead of parking at entry. All 1,871 breakeven exits "
@@ -399,9 +423,11 @@ def main():
     print()
     if a.no_breakeven:
         print("BREAKEVEN-HOLD DISABLED for this run.")
+    if a.starting_capital:
+        print(f"STARTING_CAPITAL overridden to ${a.starting_capital:,.0f}")
     print(f"Running {len(variants)} stop references. This takes several minutes.")
 
-    jobs = [(lab, kind, param, a.interval_hours, cache, not a.no_breakeven)
+    jobs = [(lab, kind, param, a.interval_hours, cache, not a.no_breakeven, a.starting_capital)
             for lab, kind, param in variants]
     if a.no_parallel:
         raw = [run_one_variant(j) for j in jobs]
@@ -421,7 +447,15 @@ def main():
             if e["type"] == "SIGNAL_SKIPPED":
                 sk[e.get("reason", "?")] = sk.get(e.get("reason", "?"), 0) + 1
         results[label] = dict(trades=tr, state=state, skipped=sk)
-        verdicts[label] = verdict(tr)
+
+    order = [lab for lab, _, _ in variants]
+    oos_by_label = {}
+    for lab, res in results.items():
+        t = res["trades"]
+        o = t[t["sample"] == "OOS"] if len(t) else t
+        oos_by_label[lab] = float(o["net_pnl_usd"].sum()) if len(o) else 0.0
+    for lab, res in results.items():
+        verdicts[lab] = verdict(res["trades"], lab, oos_by_label, order)
 
     frames = []
     for label, res in results.items():
