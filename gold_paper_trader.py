@@ -327,6 +327,18 @@ def round_to_lot_step(oz):
     return lots_rounded * PEPPERSTONE_LOT_SIZE_OZ
 
 
+def entry_allowed(row, d):
+    """Gate on a NEW entry, after the cross/pullback/trend conditions pass.
+    d is +1 for LONG, -1 for SHORT. Default True -- no additional filter.
+
+    Extracted as the one extension point for entry filters, so selectivity
+    hypotheses can be tested by substituting this rather than duplicating
+    process_new_bars(). SESSION_FILTER_ENABLED remains a separate, older
+    special case and is unaffected.
+    """
+    return True
+
+
 def stop_level_for(row, d):
     """Initial stop level for a NEW position. d is +1 for LONG, -1 for SHORT.
 
@@ -647,6 +659,14 @@ def process_new_bars(df, state):
                     state["setup_direction"] = 0
                 elif SESSION_FILTER_ENABLED and not _in_session_window(ts):
                     events.append({"type": "SIGNAL_SKIPPED", "reason": "outside_session_window",
+                                    "entry_time": str(ts)})
+                    state["setup_direction"] = 0
+                elif not entry_allowed(row, state["setup_direction"]):
+                    # Same shape as the session filter above. NOT `continue` --
+                    # last_processed_bar is assigned at the END of this bar's
+                    # iteration, so skipping the rest of the body would leave the
+                    # bar unprocessed and replayed on every subsequent call.
+                    events.append({"type": "SIGNAL_SKIPPED", "reason": "entry_filter",
                                     "entry_time": str(ts)})
                     state["setup_direction"] = 0
                 else:
